@@ -3,10 +3,13 @@
 A small SSDP relay for openHAB's UPnP bindings (Sonos first of all) when the devices sit where
 **multicast does not reach them**: behind Wi-Fi gear that drops multicast but passes broadcast
 (enterprise controllers such as FortiWLC/Meru, and some Aruba, Cisco and Unifi setups with multicast
-filtering), or in a VLAN your router does not route multicast into. One Python file, standard library
-only, run as a systemd service on a **wired** Linux host in the devices' VLAN.
+filtering), or in a VLAN your router does not route multicast into. Python, standard library only, run as a systemd service on a **wired** Linux host in the devices' VLAN.
 
-It is not another mDNS/multicast reflector. Those forward multicast between VLANs and help when the
+**openHAB finds the players with the relay alone. The Sonos app and Spotify Connect do not:** they look for
+players by mDNS, which stays inside its VLAN. If your phones and your players are in different VLANs, turn
+on the optional [mDNS repeater](#the-sonos-app-and-spotify-from-another-vlan) too.
+
+The relay is not another mDNS/multicast reflector. Those forward multicast between VLANs and help when the
 *router* is the obstacle. This relay helps when the obstacle is between the wire and the device
 (the controller), or when there is no multicast routing at all.
 
@@ -95,6 +98,33 @@ only), and answers and announcements are taken from those nets. A VLAN without d
 the one `bind_ip` is in. UDP 1900 must be open on each leg. Leave IP forwarding off on the relay host, or it
 becomes a way around your firewall.
 
+## The Sonos app and Spotify from another VLAN
+
+`mdns_repeater.py` is optional and off until you name two legs. The host needs an address in the phones'
+VLAN and in the players' VLAN:
+
+```json
+"mdns": { "legs": { "192.0.2.22": "192.0.2.0/24", "203.0.113.40": "203.0.113.0/24" } }
+```
+
+Run `install.sh` again; it starts the service `openhab-mdns-repeater`. It sends every mDNS datagram that
+names Sonos or Spotify Connect, unchanged, to the other leg, and nothing else: other services and host names
+stay in their VLAN. `"filters": ["_sonos", ...]` next to `legs` replaces the list.
+
+It only lets the phone *find* the player. The connection itself goes through your router, so your firewall
+also needs:
+
+| from | to | port | for |
+|---|---|---|---|
+| phones | players | TCP 1400-1443 | the Sonos app and Spotify Connect |
+| both VLANs | the repeater's leg there | UDP 5353 | mDNS (the repeater host's own firewall) |
+
+No rule from the players to the phones was needed (watched on the firewall with the Sonos app and Spotify in
+use). Players were seen trying TCP 3400 towards a Mac, probably for the desktop Sonos app; that is untested.
+
+Avahi's reflector was tried first: it answered from its own cache without the players' addresses, and the app
+found the players only now and then. Do not run both, or the same datagrams go round twice.
+
 ## Is it working?
 
 1. `systemctl status openhab-ssdp-relay`; `journalctl -u openhab-ssdp-relay` shows
@@ -117,7 +147,8 @@ python3 -m unittest discover -s tests
 ```
 
 The relay's logic (`Relay.on_packet`, `Relay.tick`, `Relay.announce`, `parse_description`) is pure and
-covered by 26 offline tests; the socket loop and the HTTP fetch are not.
+covered by 26 offline tests, the mDNS repeater (`Repeater.on_packet`) by 11; the socket loops and the HTTP
+fetch are not.
 
 ## Limits, honestly
 
@@ -128,6 +159,7 @@ covered by 26 offline tests; the socket loop and the HTTP fetch are not.
 - `announce` is for Sonos players (port 1400, ZonePlayer); another device type would need its own
   description URL and device type. A player at another site is added by hand - nothing discovers it.
   Proved with one Play:1 across a site-to-site VPN (2026-11-03).
+- The mDNS repeater is proved with the same players and one phone, Sonos app and Spotify, between two VLANs.
 - No IPv6.
 
 ## Origin

@@ -7,5 +7,6 @@
   "search_interval": 300,
   "mx": 3,
   "local_net": "192.0.2.",
-  "announce": []
+  "announce": [],
+  "mdns": { "legs": {} }
 }

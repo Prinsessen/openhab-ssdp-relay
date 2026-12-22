@@ -9,10 +9,10 @@ from ssdp_relay import Relay, classify, parse_description, BROADCAST  # noqa: E4
 VM = '192.0.2.22'; OH = '198.51.100.21'; PLAYER = '192.0.2.174'; GROUP = '239.255.255.250'
 SEARCH = b'M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: "ssdp:discover"\r\nMX: 2\r\nST: ssdp:all\r\n\r\n'
 ANSWER = (b'HTTP/1.1 200 OK\r\nCACHE-CONTROL: max-age = 1800\r\nEXT:\r\nLOCATION: http://192.0.2.174:1400/xml/device_description.xml\r\n'
-          b'SERVER: Linux UPnP/1.0 Sonos/83.1-61820 (ZPS18)\r\nST: upnp:rootdevice\r\nUSN: uuid:RINCON_B8E9377870F201400::upnp:rootdevice\r\n\r\n')
+          b'SERVER: Linux UPnP/1.0 Sonos/83.1-61820 (ZPS18)\r\nST: upnp:rootdevice\r\nUSN: uuid:RINCON_000E58AA0BB001400::upnp:rootdevice\r\n\r\n')
 ALIVE = (b'NOTIFY * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nCACHE-CONTROL: max-age = 1800\r\nLOCATION: http://192.0.2.174:1400/xml/device_description.xml\r\n'
-         b'NT: upnp:rootdevice\r\nNTS: ssdp:alive\r\nSERVER: Linux UPnP/1.0 Sonos/83.1-61820 (ZPS18)\r\nUSN: uuid:RINCON_B8E9377870F201400::upnp:rootdevice\r\n\r\n')
-TV_ALIVE = ALIVE.replace(b'Sonos/83.1-61820 (ZPS18)', b'Samsung UPnP SDK/1.0').replace(b'RINCON_B8E9377870F201400', b'0c9c8a6e-1234')
+         b'NT: upnp:rootdevice\r\nNTS: ssdp:alive\r\nSERVER: Linux UPnP/1.0 Sonos/83.1-61820 (ZPS18)\r\nUSN: uuid:RINCON_000E58AA0BB001400::upnp:rootdevice\r\n\r\n')
+TV_ALIVE = ALIVE.replace(b'Sonos/83.1-61820 (ZPS18)', b'Samsung UPnP SDK/1.0').replace(b'RINCON_000E58AA0BB001400', b'0c9c8a6e-1234')
 
 
 def relay(**over):
@@ -50,7 +50,7 @@ class Job1_SearchAndAnswer(unittest.TestCase):
     def test_non_sonos_answer_is_dropped(self):
         r = relay()
         r.on_packet(SEARCH, (OH, 1901), GROUP, 100.0)
-        tv = ANSWER.replace(b'Sonos/83.1-61820 (ZPS18)', b'Samsung').replace(b'RINCON_B8E9377870F201400', b'x')
+        tv = ANSWER.replace(b'Sonos/83.1-61820 (ZPS18)', b'Samsung').replace(b'RINCON_000E58AA0BB001400', b'x')
         self.assertEqual(r.on_packet(tv, ('192.0.2.50', 1900), VM, 101.0), [])
 
     def test_answer_from_outside_the_local_net_is_dropped(self):
