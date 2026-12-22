@@ -81,6 +81,19 @@ sudo bash install.sh                    # /opt/openhab-ssdp-relay + systemd serv
 | `search_interval` | the relay's own search, seconds; `0` = off | `300` |
 | `mx` | MX of the relay's own search; answers are taken for `mx + 2` s | `3` |
 | `local_net` | prefix of the devices' addresses, e.g. `"192.168.10."`; `""` = any | `""` |
+| `player_legs` | devices in more than one VLAN: `{"<relay host's address in the VLAN>": "<that net>"}`, see below; replaces `local_net` | `{}` |
+
+**Devices in several VLANs, or in another VLAN than the relay's main one.** Give the relay host an
+interface with an address in each VLAN where devices sit, and list those in `player_legs`:
+
+```json
+"player_legs": { "192.0.2.22": "192.0.2.0/24", "203.0.113.40": "203.0.113.0/24" }
+```
+
+Searches then go out as a broadcast on every leg listed (a broadcast otherwise follows the default route
+only), and answers and announcements are taken from those nets. A VLAN without devices is left out, also
+the one `bind_ip` is in. UDP 1900 must be open on each leg. Leave IP forwarding off on the relay host, or it
+becomes a way around your firewall.
 
 ## Is it working?
 
@@ -104,7 +117,7 @@ python3 -m unittest discover -s tests
 ```
 
 The relay's logic (`Relay.on_packet`, `Relay.tick`, `Relay.announce`, `parse_description`) is pure and
-covered by 22 offline tests; the socket loop and the HTTP fetch are not.
+covered by 26 offline tests; the socket loop and the HTTP fetch are not.
 
 ## Limits, honestly
 

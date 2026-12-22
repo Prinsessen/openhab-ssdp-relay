@@ -26,7 +26,7 @@ discover every UPnP device in the VLAN; add a string to relay another device. Al
 `Relay` (pure, unit-tested in tests/test_relay.py); `main()` is the socket loop. Standard library
 only; Python 3.9+; Linux (IP_PKTINFO).
 """
-import json, logging, os, re, select, socket, struct, sys, time, urllib.request
+import ipaddress, json, logging, os, re, select, socket, struct, sys, time, urllib.request
 
 LOG = logging.getLogger('openhab-ssdp-relay')
 SSDP_GROUP = '239.255.255.250'
@@ -42,6 +42,7 @@ DEFAULT_CONFIG = {
     'search_interval': 300,          # the relay's own broadcast search, seconds (0 = off)
     'mx': 3,                         # MX of the relay's own search; answers are taken for mx + 2 s
     'local_net': '',                 # prefix of the devices' addresses, e.g. '192.168.10.'; '' = any source accepted
+    'player_legs': {},               # devices in several VLANs: {this host's address there: that net}; replaces local_net
     'announce': [],                  # Sonos players no search reaches (another site): announced by the relay itself
 }
 DESCRIPTION_URL = 'http://%s:1400/xml/device_description.xml'
@@ -74,11 +75,13 @@ def classify(data):
 
 
 class Relay:
-    """Pure relay logic. on_packet()/tick() return the datagrams to send as [(payload, (ip, port)), ...]."""
+    """Pure relay logic. on_packet()/tick() return the datagrams to send as [(payload, (ip, port)), ...],
+    with a third element, the source address, for a broadcast on one of several player legs."""
 
     def __init__(self, cfg):
         self.cfg = dict(DEFAULT_CONFIG, **cfg)
         self.ip = self.cfg['bind_ip']
+        self.legs = {ip: ipaddress.ip_network(net) for ip, net in self.cfg['player_legs'].items()}
         self.upstream = list(self.cfg['upstream'])
         self.filters = [f.encode() for f in self.cfg['filters']]
         self.pending = {}            # (ip, port) -> deadline: who is waiting for search answers
@@ -92,7 +95,14 @@ class Relay:
         return any(f in data for f in self.filters)
 
     def is_local(self, ip):
+        if self.legs:
+            return any(ipaddress.ip_address(ip) in net for net in self.legs.values())
         return ip.startswith(self.cfg['local_net'] or '')
+
+    def broadcast(self, data):
+        """The search on every player leg: (data, target, source address); one plain broadcast without legs."""
+        target = (BROADCAST, SSDP_PORT)
+        return [(data, target, leg) for leg in self.legs] or [(data, target)]
 
     def own_search(self):
         return ('M-SEARCH * HTTP/1.1\r\nHOST: %s:%d\r\nMAN: "ssdp:discover"\r\nMX: %d\r\n'
@@ -105,7 +115,7 @@ class Relay:
     def on_packet(self, data, src, dst, now):
         """data: bytes; src: (ip, port); dst: the datagram's destination address; now: time.time()."""
         ip, port = src
-        if ip == self.ip:                       # our own broadcast comes back on the same socket
+        if ip == self.ip or ip in self.legs:    # our own broadcast comes back on the same socket
             return []
         kind = classify(data)
         self._purge(now)
@@ -114,7 +124,7 @@ class Relay:
                 return []
             self.pending[(ip, port)] = now + self._mx_of(data) + 2
             self.counts['search'] += 1
-            return [(data, (BROADCAST, SSDP_PORT))]
+            return self.broadcast(data)
         if kind == 'response':
             if not (self.is_local(ip) and self.matches(data)) or not self.pending:
                 self.counts['dropped'] += 1
@@ -136,7 +146,7 @@ class Relay:
         self.next_search = now + self.cfg['search_interval']
         for up in self.upstream:
             self.pending[(up, self.cfg['upstream_response_port'])] = now + self.cfg['mx'] + 2
-        return [(self.own_search(), (BROADCAST, SSDP_PORT))]
+        return self.broadcast(self.own_search())
 
     # --- job 4: players no search reaches ------------------------------------------------------
     def announce_due(self, now):
@@ -197,6 +207,15 @@ def open_socket(ip):
     return s
 
 
+def send(sock, out):
+    """out: (payload, target) or (payload, target, source address). A limited broadcast follows the default
+    route, so with two legs the source address (IP_PKTINFO) is what picks the interface."""
+    if len(out) == 2:
+        return sock.sendto(out[0], out[1])
+    info = struct.pack('=i4s4s', 0, socket.inet_aton(out[2]), b'\0' * 4)
+    return sock.sendmsg([out[0]], [(socket.IPPROTO_IP, 8, info)], 0, out[1])
+
+
 def recv(sock):
     data, anc, _flags, addr = sock.recvmsg(65535, 256)
     dst = None
@@ -228,15 +247,18 @@ def main(argv):
     cfg['bind_ip'] = cfg.get('bind_ip') or guess_ip()
     relay = Relay(cfg)
     sock = open_socket(cfg['bind_ip'])
-    LOG.info('listening on %s:%d, upstream %s (notify -> :%d, answers -> :%d), filters %s, own search every %s s, announcing %s',
-             cfg['bind_ip'], SSDP_PORT, relay.upstream, cfg['upstream_notify_port'],
+    LOG.info('listening on %s:%d, player legs %s, upstream %s (notify -> :%d, answers -> :%d), filters %s, own search every %s s, announcing %s',
+             cfg['bind_ip'], SSDP_PORT, sorted(relay.legs) or cfg['local_net'] or 'any', relay.upstream, cfg['upstream_notify_port'],
              cfg['upstream_response_port'], cfg['filters'], cfg['search_interval'], cfg['announce'] or 'none')
     last_summary = time.time()
     while True:
         now = time.time()
-        for payload, target in relay.tick(now):
-            sock.sendto(payload, target)
-            LOG.debug('own search -> %s', target)
+        for item in relay.tick(now):
+            try:                                    # one leg down must not stop the relay
+                send(sock, item)
+                LOG.debug('own search -> %s', item[1:])
+            except OSError as e:
+                LOG.warning('search %s failed: %s', item[1:], e)
         for ip in relay.announce_due(now):          # a few seconds at most, once per search_interval
             desc = fetch_description(ip)
             if relay.announce_changed(ip, desc):
@@ -253,14 +275,14 @@ def main(argv):
         if rl:
             data, src, dst = recv(sock)
             out = relay.on_packet(data, src, dst, time.time())
-            for payload, target in out:
+            for item in out:
                 try:
-                    sock.sendto(payload, target)
+                    send(sock, item)
                 except OSError as e:
-                    LOG.warning('send to %s failed: %s', target, e)
+                    LOG.warning('send to %s failed: %s', item[1:], e)
             if out:
                 LOG.debug('%s from %s:%d (dst %s) -> %s', classify(data), src[0], src[1], dst,
-                          ', '.join('%s:%d' % t for _, t in out))
+                          ', '.join('%s:%d' % item[1] for item in out))
         if now - last_summary >= 3600:
             LOG.info('last hour: %s', relay.counts)
             relay.counts = {k: 0 for k in relay.counts}

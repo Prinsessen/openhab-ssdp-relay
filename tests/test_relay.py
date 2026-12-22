@@ -176,3 +176,44 @@ class Job4_Announce(unittest.TestCase):
     def test_max_age_covers_three_intervals_at_least_1800_s(self):
         r = relay(announce=[REMOTE], search_interval=900)
         self.assertIn(b'max-age=2700', r.announce(REMOTE, parse_description(DESCRIPTION))[0][0])
+
+
+# --- devices in several VLANs, one relay host with a leg in each ------------------------------------
+LEG_B = '203.0.113.40'; PLAYER_B = '203.0.113.174'
+LEGS = {VM: '192.0.2.0/24', LEG_B: '203.0.113.0/24'}
+
+
+class PlayerLegs(unittest.TestCase):
+    def test_a_search_goes_out_on_every_leg(self):
+        r = relay(player_legs=LEGS)
+        self.assertEqual(r.on_packet(SEARCH, (OH, 1901), GROUP, 100.0),
+                         [(SEARCH, (BROADCAST, 1900), VM), (SEARCH, (BROADCAST, 1900), LEG_B)])
+        self.assertEqual([o[2] for o in r.tick(1000.0)], [VM, LEG_B])
+
+    def test_answers_and_announcements_from_both_nets(self):
+        for ip in (PLAYER, PLAYER_B):
+            r = relay(player_legs=LEGS); r.tick(100.0)
+            self.assertEqual(r.on_packet(ANSWER, (ip, 1900), VM, 101.0), [(ANSWER, (OH, 1901))])
+            self.assertEqual(r.on_packet(ALIVE, (ip, 1900), BROADCAST, 102.0), [(ALIVE, (OH, 1900))])
+
+    def test_other_nets_and_own_packets_from_either_leg_are_ignored(self):
+        r = relay(player_legs=LEGS); r.tick(100.0)
+        self.assertEqual(r.on_packet(ANSWER, ('198.51.100.47', 1900), VM, 101.0), [])
+        self.assertEqual(r.on_packet(ALIVE, (LEG_B, 1900), BROADCAST, 101.0), [])
+        self.assertEqual(r.on_packet(ALIVE, (VM, 1900), BROADCAST, 101.0), [])
+
+
+class SendFrom(unittest.TestCase):
+    def test_a_leg_becomes_the_source_address(self):
+        """A limited broadcast follows the default route unless the source address is given."""
+        import socket
+        from ssdp_relay import send
+        rx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); rx.bind(('127.0.0.1', 0)); rx.settimeout(2)
+        tx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); tx.bind(('', 0))
+        try:
+            send(tx, (b'x', rx.getsockname(), '127.0.0.9'))
+            self.assertEqual(rx.recvfrom(10)[1][0], '127.0.0.9')
+            send(tx, (b'y', rx.getsockname()))
+            self.assertEqual(rx.recvfrom(10)[1][0], '127.0.0.1')
+        finally:
+            rx.close(); tx.close()
